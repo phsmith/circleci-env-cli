@@ -1,244 +1,243 @@
 #!/usr/bin/env python
 import logging
 import sys
-from concurrent.futures import as_completed, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as pkg_version
 
 import click
 from pycircleci.api import Api, CircleciError
 
+try:
+    __version__ = pkg_version("circleci-env-cli")
+except PackageNotFoundError:
+    __version__ = "unknown"
 
-class CircleCIEnvsManage:
-    """CircleCI environment variables managent Class"""
 
-    def __init__(self, api_url, token, debug=False):
-        """Initialize a client to interact with CircleCI API.
+@dataclass
+class _Ctx:
+    client: Api
+    logger: logging.Logger
 
-        :param url: CircleCI API URL.
-        :param token: CircleCI API access token.
-        :param debug: Enable verbose outputs.
-        """
 
-        self.circle_client = Api(token=token, url=api_url)
+def _make_circle_context(api_url: str, token: str, debug: bool = False) -> _Ctx:
+    if not token:
+        raise SystemExit(
+            "Error: CircleCI token is required. Set CIRCLE_TOKEN or use -t/--token."
+        )
 
-        if debug:
-            logging.basicConfig(
-                level=logging.DEBUG,
-                format="[%(levelname)s] %(module)s:%(funcName)s - %(message)s",
-                stream=sys.stdout
-            )
-        else:
-            logging.basicConfig(
-                level=logging.INFO,
-                format="> %(message)s",
-                stream=sys.stdout
-            )
+    if debug:
+        logging.basicConfig(
+            level=logging.DEBUG,
+            format="[%(levelname)s] %(module)s:%(funcName)s - %(message)s",
+            stream=sys.stdout,
+        )
+    else:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="> %(message)s",
+            stream=sys.stdout,
+        )
 
-        self.logger = logging.getLogger(__class__.__name__)
+    return _Ctx(
+        client=Api(token=token, url=api_url),
+        logger=logging.getLogger(__name__),
+    )
 
-    def get_context_id(
-        self, org, owner_id, owner_type, vcs_type, context
-    ):
-        """Get CircleCI Project Context ID.
 
-        :param org: Org or user name.
-        :param owner_id: Org or user id.
-        :param owner_type: Either ``organization`` or ``account``.
-        :param vcs_type: VCS type (``github``, ``bitbucket``).
-        :param context: Context name.
-        """
+def get_context_id(
+    circle_context: _Ctx, org: str, owner_type: str, vcs_type: str, context: str
+) -> str | None:
+    try:
+        contexts = circle_context.client.get_contexts(
+            username=org, owner_type=owner_type, vcs_type=vcs_type, paginate=True
+        )
+        matched = list(filter(lambda c: c["name"] == context, contexts))
+    except Exception as error:
+        raise SystemExit(f"Error: {error}")
 
-        try:
-            contexts = self.circle_client.get_contexts(
-                org, owner_id, owner_type, vcs_type, True
-            )
-            context_id = list(
-                filter(lambda c: True if c["name"] == context else None, contexts)
-            )
-        except Exception as error:
-            raise SystemExit(f"Error: {error}")
+    return matched[0]["id"] if matched else None
 
-        return context_id[0]["id"] if context_id else None
 
-    def manage_context(
-        self, org, owner_id, owner_type, vcs_type, context,
-        context_id, env, value, create=False, delete=False
-    ):
-        """Manage CircleCI Contexts.
+def create_context(
+    circle_context: _Ctx, org: str, owner_type: str, vcs_type: str, context: str
+) -> str:
+    answer = input(f'The context named "{context}" was not found. Do you want to create it? [y/n]: ')
 
-        :param org: Org or user name.
-        :param owner_id: Org or user id.
-        :param owner_type: Either ``organization`` or ``account``.
-        :param vcs_type: VCS type (``github``, ``bitbucket``).
-        :param context: Context name.
-        :param context_id: Context ID.
-        :param env: Context env var name.
-        :param value: Context env var value.
-        :param create: Context create (``True``, ``False``). Defaults to``False``.
-        :param delete: Context delete (``True``, ``False``). Defaults to``False``.
-        """
+    if answer.lower() != "y":
+        circle_context.logger.info("Context creation cancelled.")
+        sys.exit(0)
 
-        try:
-            if create:
-                create_new_context = input(
-                    f'The context named "{context}" was not found. Do you want to create it? [y/n]: '
-                )
+    new_context = circle_context.client.add_context(
+        context, username=org, owner_type=owner_type, vcs_type=vcs_type
+    )
+    circle_context.logger.info(f"Successfully created context: {context}")
+    return new_context["id"]
 
-                if create_new_context.lower() == "y":
-                    new_context = self.circle_client.add_context(
-                        context, org, owner_id, owner_type, vcs_type
-                    )
-                    context_id = new_context["id"]
 
-                    self.logger.info(f"Successfully create context: {context}")
+def delete_context(circle_context: _Ctx, context_id: str, context: str) -> None:
+    confirm = input(f'Are you sure want to delete the context "{context}"? [y/n]: ')
 
-                    return context_id
+    if confirm.lower() == "y":
+        circle_context.client.delete_context(context_id)
+        circle_context.logger.info(f"Successfully deleted context: {context}")
 
-                exit()
+    sys.exit(0)
 
-            if delete:
-                action = "delete"
 
-                if not env:
-                    confirm = input(
-                        f'Are you sure want to delete the context "{context}"? [y/n]: '
-                    )
+def delete_context_var(circle_context: _Ctx, context_id: str, env: str) -> bool:
+    try:
+        circle_context.client.delete_context_envvar(context_id, env)
+        circle_context.logger.info(f"Successfully deleted context variable: {env}")
+        return True
+    except Exception as error:
+        circle_context.logger.error(f"Error: {error}")
+        return False
 
-                    if confirm.lower() == "y":
-                        self.circle_client.delete_context(context_id)
-                        self.logger.info("Successfully delete context")
 
-                    exit()
-                else:
-                    self.circle_client.delete_context_envvar(context_id, env)
-            else:
-                action = "add/update"
-                self.circle_client.add_context_envvar(context_id, env, value)
+def upsert_context_var(circle_context: _Ctx, context_id: str, env: str, value: str) -> bool:
+    try:
+        circle_context.client.add_context_envvar(context_id, env, value)
+        circle_context.logger.info(f"Successfully added/updated context variable: {env}")
+        return True
+    except Exception as error:
+        circle_context.logger.error(f"Error: {error}")
+        return False
 
-            self.logger.info(f"Successfully {action} context variable: {env}")
 
-            return True
-        except Exception as error:
-            self.logger.error(f"Error: {error}")
+def upsert_project_var(
+    circle_context: _Ctx, org: str, vcs_type: str, project: str, env: str, value: str
+) -> bool:
+    try:
+        circle_context.client.add_envvar(org, project, env, value, vcs_type)
+        circle_context.logger.info(f"Successfully added/updated variable: {env}")
+        return True
+    except Exception as error:
+        circle_context.logger.error(f"Error: {error}")
+        return False
 
-            return False
 
-    def manage_envvars(self, org, vcs_type, project, env, value, delete=False):
-        """Manage CircleCI Project Environment Variables.
+def delete_project_var(
+    circle_context: _Ctx, org: str, vcs_type: str, project: str, env: str
+) -> bool:
+    try:
+        circle_context.client.delete_envvar(org, project, env, vcs_type)
+        circle_context.logger.info(f"Successfully deleted variable: {env}")
+        return True
+    except Exception as error:
+        circle_context.logger.error(f"Error: {error}")
+        return False
 
-        :param org: Org or user name.
-        :param vcs_type: VCS type (``github``, ``bitbucket``).
-        :param project: Project name.
-        :param env: Context env var name.
-        :param value: Context env var value.
-        :param delete: Context delete (``True``, ``False``). Defaults to``False``.
-        """
 
-        action = "add/update"
+def run(
+    circle_context: _Ctx,
+    owner_type: str,
+    context: str,
+    project_slug: str,
+    env: tuple,
+    env_file,
+    list_envs: bool,
+    delete: bool,
+) -> None:
+    env_vars = []
 
-        try:
-            if delete:
-                action = "delete"
-                self.circle_client.delete_envvar(org, project, env, vcs_type)
-            else:
-                self.circle_client.add_envvar(org, project, env, value, vcs_type)
+    parts = project_slug.split("/")
+    if len(parts) == 2:
+        vcs_type, org = parts
+        project_name = None
+    elif len(parts) == 3:
+        vcs_type, org, project_name = parts
+    else:
+        raise SystemExit(
+            "Error: Invalid project slug. Expected github/org-name or github/org-name/project-name."
+        )
 
-            self.logger.info(f"Successfully {action} variable: {env}")
-            return True
-        except Exception as error:
-            self.logger.error(f"Error: {error}")
-            return False
+    if not any([env, env_file, list_envs, delete, context]):
+        raise SystemExit("Error: nothing to do. Specify -e, -ef, -l, -d, or -c. Use --help for usage.")
 
-    def main(self, owner_type, context, project_slug, env, env_file, list_envs, delete):
-        """Manage the CircleCI Contexts and Env Vars
+    if env:
+        env_vars += list(env)
 
-        :param owner_type: Either ``organization`` or ``account``.
-        :param context: Context name.
-        :param project_slug: Project slug. Example: ``github/org_name/project_name``.
-        :param env: Env var name and value. Example: ``KEY1=VALUE1``.
-        :param env_file: Env vars file. Must be in the format: ``KEY1=VALUE1``, one per line.
-        :param delete: Delete envs or the context (``True``, ``False``). Defaults to``False``.
-        """
+    if env_file:
+        seen = set()
+        for line in env_file.read().splitlines():
+            if line and line not in seen:
+                seen.add(line)
+                env_vars.append(line)
 
-        vars = []
+    context_id = None
 
-        try:
-            vcs_type, org, project_name = project_slug.split("/")
-        except ValueError:
-            raise SystemExit(
-                "> Error: Invalid project slug. Should be in the format: "
-                "(github or bitbucket)/org_name/project_name"
-            )
+    if context:
+        context_id = get_context_id(circle_context, org, owner_type, vcs_type, context)
 
-        if env:
-            vars += list(env)
-
-        if env_file:
-            vars += list(set(env_file.read().strip().split("\n")))
-
-        if context:
-            project_info = self.circle_client.get_project(project_slug)
-            owner_id = project_info["organization_id"]
-            context_id = self.get_context_id(
-                org, owner_id, owner_type, vcs_type, context
-            )
-
-            if not context_id:
-                context_id = self.manage_context(
-                    org, owner_id, owner_type, vcs_type, context,
-                    context_id, None, None, create=True
-                )
-
-            if list_envs:
-                context_envs = self.circle_client.get_context_envvars(context_id, True)
-                self.logger.info("\n"+"\n".join([x["variable"] for x in context_envs]))
-                exit()
-
-            if not vars and delete and context_id:
-                self.manage_context(
-                    org, owner_id, owner_type, vcs_type, context,
-                    context_id, None, None, delete=True
-                )
+        if not context_id:
+            context_id = create_context(circle_context, org, owner_type, vcs_type, context)
 
         if list_envs:
+            context_envs = circle_context.client.get_context_envvars(context_id, True)
+            names = sorted(x["variable"] for x in context_envs)
+            circle_context.logger.info(f"Context variables ({len(names)}):\n" + "\n".join(names))
+            sys.exit(0)
+
+        if not env_vars and delete and context_id:
+            delete_context(circle_context, context_id, context)
+
+    if list_envs:
+        if not project_name:
+            raise SystemExit("Error: project name required for this operation. Use github/org-name/project-name.")
+        try:
+            envvars = circle_context.client.list_envvars(org, project_name, vcs_type)
+            names = sorted(x["name"] for x in envvars)
+            circle_context.logger.info(f"Project variables ({len(names)}):\n" + "\n".join(names))
+            sys.exit(0)
+        except Exception as error:
+            circle_context.logger.error(f"Error: {error}")
+
+    with ThreadPoolExecutor(max_workers=5) as executor:
+        threadpool = []
+
+        for var in env_vars:
             try:
-                envvars = self.circle_client.list_envvars(org, project_name, vcs_type)
-                self.logger.info("\n"+"\n".join([x["name"] for x in envvars]))
-                exit()
-            except Exception as error:
-                self.logger.error(error)
+                key, value = var.split("=", 1)
+            except ValueError:
+                key, value = (var, "")
+            except Exception:
+                raise SystemExit(f"Error: failed to proccess variable {var}...")
 
-        with ThreadPoolExecutor(max_workers=5) as executor:
-            threadpool = []
+            key, value = key.strip(), value.strip()
 
-            for var in vars:
-                try:
-                    key, value = var.split("=", 1)
-                except ValueError:
-                    key, value = (var, "")
-                except Exception:
-                    raise SystemExit(f"Error: failed to proccess variable {var}...")
-
-                if context:
+            if context:
+                if context_id is None:
+                    raise SystemExit(f"Error: could not resolve context '{context}'")
+                if delete:
                     threadpool.append(
-                        executor.submit(
-                            self.manage_context, org, owner_id, owner_type,
-                            vcs_type, context, context_id, key.strip(),
-                            value.strip(), False, delete
-                        )
+                        executor.submit(delete_context_var, circle_context, context_id, key)
                     )
                 else:
                     threadpool.append(
-                        executor.submit(
-                            self.manage_envvars, org, vcs_type, project_name,
-                            key.strip(), value.strip(), delete
-                        )
+                        executor.submit(upsert_context_var, circle_context, context_id, key, value)
+                    )
+            else:
+                if not project_name:
+                    raise SystemExit(
+                        "Error: project name required for this operation. Use github/org-name/project-name."
+                    )
+                if delete:
+                    threadpool.append(
+                        executor.submit(delete_project_var, circle_context, org, vcs_type, project_name, key)
+                    )
+                else:
+                    threadpool.append(
+                        executor.submit(upsert_project_var, circle_context, org, vcs_type, project_name, key, value)
                     )
 
-            for thread in as_completed(threadpool):
-                thread.result()
+        for thread in as_completed(threadpool):
+            thread.result()
 
 
-@click.command()
+@click.command(context_settings={"auto_envvar_prefix": "CIRCLE"})
+@click.version_option(version=__version__)
 @click.option(
     "-u", "--api-url",
     metavar="<circleci_api_url>",
@@ -248,7 +247,7 @@ class CircleCIEnvsManage:
 @click.option(
     "-t", "--token",
     metavar="<circleci_token>",
-    show_default="CIRCLE_TOKEN"
+    show_default="CIRCLE_TOKEN",
 )
 @click.option(
     "-c", "--context",
@@ -259,30 +258,33 @@ class CircleCIEnvsManage:
     "-p", "--project",
     metavar="<project_slug>",
     required=True,
-    help="Example: github/org-name/project-name",
+    help="github/org-name for context ops, github/org-name/project-name for project ops",
 )
 @click.option(
     "-e", "--env",
     multiple=True,
-    metavar="<environment_var>"
+    metavar="<environment_var>",
 )
 @click.option(
     "-ef", "--env-file",
     metavar="<environment_vars_file>",
-    type=click.File("r")
+    type=click.File("r"),
 )
 @click.option(
     "-l", "--list-envs",
     metavar="<environment_vars_list>",
-    is_flag=True
+    is_flag=True,
 )
 @click.option(
     "-d", "--delete",
     metavar="<environment_var_delete>",
     is_flag=True,
-    help=("Context only, will delete the context\n\b"
-          " Context + vars, will delete the context vars"
-          " Vars only, will delete the environment vars")
+    help=(
+        "Delete mode. Behavior depends on other options:\n\b\n"
+        "  -c only:      delete the entire context\n"
+        "  -c + -e/-ef:  delete specific context variables\n"
+        "  -e/-ef only:  delete specific project variables"
+    ),
 )
 @click.option(
     "-ot", "--owner-type",
@@ -294,7 +296,7 @@ class CircleCIEnvsManage:
     "--debug",
     metavar="<debug>",
     default=False,
-    is_flag=True
+    is_flag=True,
 )
 @click.pass_context
 def cli(ctx, api_url, token, context, project, env, env_file, list_envs, delete, owner_type, debug):
@@ -305,11 +307,11 @@ def cli(ctx, api_url, token, context, project, env, env_file, list_envs, delete,
     """
 
     try:
-        ctx.obj = CircleCIEnvsManage(api_url, token, debug)
-        ctx.obj.main(owner_type, context, project, env, env_file, list_envs, delete)
+        ctx.obj = _make_circle_context(api_url, token, debug)
+        run(ctx.obj, owner_type, context, project, env, env_file, list_envs, delete)
     except CircleciError as error:
         raise SystemExit(f"Error: {error}")
 
 
 if __name__ == "__main__":
-    cli(auto_envvar_prefix="CIRCLE")
+    cli()

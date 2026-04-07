@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "circleci-env-cli"
+version = "0.2.2"
+description = "CLI tool for managing CircleCI contexts and environment vars"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Phillipe Smith", email = "phsmithcc@gmail.com" }]
+keywords = ["circleci", "cli", "api"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+]
+requires-python = ">=3.10"
+dependencies = [
+    "click>=8.3.2",
+    "requests>=2.33.1",
+    "pycircleci>=0.7.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/phsmith/circleci-env-cli"
+
+[project.scripts]
+circleci-env-cli = "circleci_env_cli:cli"
+
+[tool.setuptools]
+py-modules = ["circleci_env_cli"]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.15.9",
+    "bandit[toml]>=1.9.4",
+]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP"]
+
+[tool.bandit]
+exclude_dirs = [".venv", "dist", "build"]
